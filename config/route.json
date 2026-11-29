@@ -8,5 +8,5 @@
     "back": { "train": "IC 3638", "departure": "17:21" }
   },
   "travel_days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
-  "location_since": "2026-11-30"
+  "location_since": "2026-12-01"
 }
