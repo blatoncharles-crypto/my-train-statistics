@@ -1,0 +1,4 @@
+# GitHub Pages: don't publish the raw check-ins (times I arrived at a station).
+# The dashboard only needs config/, data/trips.csv, data/corrections.csv and data/connections.json.
+exclude:
+  - data/checkins.csv

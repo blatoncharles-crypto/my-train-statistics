@@ -1,0 +1,75 @@
+name: Check-in
+
+# An iPhone Shortcut (location automation "Arrive at <station>") sends
+#   POST /repos/<owner>/<repo>/dispatches
+#   {"event_type": "checkin", "client_payload": {"station": "<iRail ID>", "time": "<ISO 8601>"}}
+# and this workflow appends one row to data/checkins.csv. Only a station and a time, never coordinates.
+on:
+  repository_dispatch:
+    types: [checkin]
+
+permissions:
+  contents: write
+
+# same group as the evening run, so the two never push at the same time
+concurrency:
+  group: commit-to-main
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate and append the check-in
+        id: append
+        env:
+          # passed through the environment, never pasted into the script
+          STATION: ${{ github.event.client_payload.station }}
+          TIME: ${{ github.event.client_payload.time }}
+        run: |
+          python3 - <<'PY'
+          import csv, json, os, sys
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          tz = ZoneInfo("Europe/Brussels")
+          config = json.load(open("config/route.json"))
+          stations = {s["id"]: s["name"] for s in config["stations"].values()}
+          station = (os.environ.get("STATION") or "").strip()
+          if station not in stations:
+              print(f"::error::Unknown station {station!r}: expected one of {', '.join(stations)}. Nothing written.")
+              sys.exit(1)
+          received = datetime.now(timezone.utc)
+          try:
+              when = datetime.fromisoformat((os.environ.get("TIME") or "").strip().replace("Z", "+00:00"))
+              if when.tzinfo is None:
+                  raise ValueError("no timezone")
+          except ValueError as e:
+              print(f"::warning::Time {os.environ.get('TIME')!r} missing or invalid ({e}); using the time the event was received.")
+              when = received
+          when = when.astimezone(tz).replace(microsecond=0)
+          path = "data/checkins.csv"
+          new = not os.path.exists(path)
+          with open(path, "a", newline="") as f:
+              w = csv.writer(f, lineterminator="\n")
+              if new:
+                  w.writerow(["timestamp", "station", "source"])
+              w.writerow([when.isoformat(), station, "shortcut"])
+          print(f"Check-in: {stations[station]} at {when.isoformat()}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"message=Check-in {stations[station]} {when:%Y-%m-%d %H:%M}\n")
+          PY
+      - name: Commit
+        env:
+          MESSAGE: ${{ steps.append.outputs.message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898332+github-actions[bot]@users.noreply.github.com"
+          git add data/checkins.csv
+          git commit -m "$MESSAGE"
+          for attempt in 1 2 3; do
+            # a correction from the dashboard may have landed on main meanwhile
+            git pull --rebase origin "$GITHUB_REF_NAME" && git push && exit 0
+            sleep $((attempt * 5))
+          done
+          exit 1
