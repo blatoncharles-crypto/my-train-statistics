@@ -4,7 +4,7 @@ Logs the delays of my daily train commute using the [iRail API](https://docs.ira
 
 ## Files
 
-- `config/route.json` – the route: home and work station (iRail ID + display name), the usual train per direction (`out` = home → work, `back` = work → home) and the travel days. Change trains or stations here.
+- `config/route.json` – the route: home and work station (iRail ID + display name), the usual train per direction (`out` = home → work, `back` = work → home), the travel days and `location_since` (from that date on, check-ins decide which train I took, and a travel day without any check-in counts as not travelled). Change trains or stations here.
 - `data/trips.csv` – one row per trip:
 
   | column | meaning |
@@ -20,13 +20,17 @@ Logs the delays of my daily train commute using the [iRail API](https://docs.ira
   | `journey_delay_min` | `actual_arrival` − `planned_arrival` in whole minutes: the NMBS journey delay, used for compensation (negative = earlier train; counted as 0) |
   | `status` | `planned` (usual train), `skipped` (didn't travel; both delays empty) or `other` (took another train) |
   | `reason` | for `other` only: `choice` (I chose another train; the journey delay is that train's own delay) or `disruption` (the usual train was late or cancelled; measured against the usual train). Empty otherwise |
-  | `source` | `auto` (filled by the script) or `manual` (set by a dashboard correction or by hand; only a newer correction changes it) |
+  | `source` | `auto` (the usual train, filled by the script), `location` (from the check-ins) or `manual` (a dashboard correction or a hand edit). Priority: manual > location > auto |
   | `cancelled` | `true` / `false`: was the usual train cancelled (departure at `from_station`, arrival at `to_station`, or the whole train)? If so and there's no correction, `journey_delay_min` stays empty until you say which train you took |
+  | `certainty` | for `source=location`: `located` (📍 the train is clear, or the choice doesn't matter) or `uncertain` (? the choice changes the reason or the 30-minute line) |
+  | `candidates` | for `uncertain`: up to 3 trains as `train/departure/kind/journey delay`, separated by a vertical bar (kind = `planned`, `choice` or `disruption`) |
 
 - `data/corrections.csv` – corrections made on the dashboard: `date, direction, status, train, reason, created_at` (`reason` = `choice` or `disruption` for `other`; a missing reason counts as `choice`). Append-only; the latest row per date + direction wins (choosing "As planned" again undoes a correction). The dashboard only ever writes to this file, never to `trips.csv`.
 - `data/connections.json` – timetable for the dashboard's *Other train* picker: per travel day (last 14 days up to the next travel day) and direction, the direct trains from 1 h before to 2 h after the usual departure, as `[train, departure, arrival]`. Written by the evening run (past days are kept, today and the next travel day are refreshed, older days dropped), so the browser never calls iRail itself: iRail answers about 1 in 7 requests with a 504, and the picker needed 6–8 in a row.
+- `data/checkins.csv` – `timestamp,station,source`: one row per arrival at a station, written by the check-in workflow (`source=shortcut`). Only a station and a time, never coordinates. Not published on GitHub Pages (`_config.yml`).
+- `.github/workflows/checkin.yml` – receives a check-in from the iPhone (`repository_dispatch`, type `checkin`), checks the station against `config/route.json` (an unknown station fails the run and writes nothing; a missing or invalid time becomes the time the event was received) and commits the row. Shares a concurrency group with the evening run, so the two never push at the same time.
 - `track_commute.py` – creates the day's expected trips from the config and fills in the delay via the iRail vehicle endpoint. Python standard library only. On every run it also applies the latest correction per trip (last 14 days up to tomorrow) to `trips.csv`: `skipped` → status skipped with both delays empty, `other` → that train with its own delay; the journey delay is that train's own delay for reason `choice`, or measured against the usual train for `disruption`, `planned` → back to the usual train. Re-running never changes the result or adds duplicates. The arrival times are kept when a trip is marked skipped, so undoing it brings the delays back.
-- `.github/workflows/track-commute.yml` – runs the script every weekday evening (19:30 UTC) and commits `data/trips.csv`. Can also be started by hand from the Actions tab.
+- `.github/workflows/track-commute.yml` – runs the script every weekday evening (19:30 UTC), commits `data/trips.csv` and `data/connections.json`, and opens or closes the *Confirm train* issues. Can also be started by hand from the Actions tab.
 - `index.html` + `manifest.json` – the dashboard (plain HTML + JavaScript), installable on a phone's home screen. Only trips with status `planned` or `other` count. The compensation counter, the monthly/yearly totals and the worst trip use `journey_delay_min`; "average delay per train" uses `train_delay_min` of the usual trains on days they were taken.
 
 iRail only keeps real-time data for the current day, so mark an "other train" on the day itself to get its delay; "didn't travel" can be marked any time.
@@ -50,3 +54,72 @@ The token is kept only in that browser's local storage. It is never committed or
 3. **Resource owner**: your own account. **Repository access**: **Only select repositories** → `my-train-statistics`.
 4. **Permissions** → **Repository permissions** → **Contents**: **Read and write**. Leave everything else on *No access* (GitHub adds *Metadata: Read-only* by itself; that's required and fine).
 5. **Generate token** and copy it (it starts with `github_pat_`). Paste it under the gear icon → **Save**. To revoke it later, delete it on the same GitHub page and tap **Remove token** on the dashboard.
+
+## Location check-ins (iPhone Shortcuts)
+
+From `location_since` on, the evening run uses the check-ins of that day:
+
+- **Pairing**: in time order, a check-in at the departure station followed by one at the destination is one trip (`out` or `back`). A second check-in at the same station within 10 minutes is ignored.
+- **Train**: actual departure ≥ check-in − 2 min and actual arrival ≤ check-out + 5 min. If several trains fit, the most likely one is the one arriving last before the check-out. Without a check-out, it's the first train after the check-in.
+- **Reason**: the usual train → planned. Checked in after the usual train's scheduled departure → own choice. Checked in before it and the usual train was cancelled or left later than the train I took → due to delay. Otherwise → own choice.
+- **Not sure**: several trains fit, or there's no check-out. If the choice changes the reason or the 30-minute line, the trip gets **?** with up to 3 candidates (tap one in the dashboard to save it as a correction) and the evening run opens a GitHub issue *Confirm train: &lt;date&gt; &lt;direction&gt;* (closed automatically once answered). Otherwise the most likely train is used and marked **📍**.
+- **No check-in at all** on a travel day → both trips *Didn't travel* (📍). If the phone just missed it, tap the trip → *As planned*: the delay comes back.
+- A correction always wins. Days before `location_since` are never changed.
+
+### Token
+
+Fine-grained token, **only this repository**, permission **Contents: Read and write** (Metadata: Read-only is added automatically). The same token as the dashboard works. Create it at https://github.com/settings/personal-access-tokens/new (see *Creating the token* above).
+
+### Shortcut 1: "Check-in Brussel-Noord"
+
+1. **Shortcuts** app → **+** → name it **Check-in Brussel-Noord**.
+2. Add **Current Date**.
+3. Add **Format Date**: *Date Format* **ISO 8601**, *Include ISO 8601 Time* **on**. (Gives e.g. `2026-11-30T07:58:12+01:00`.)
+4. Add **Get Contents of URL** and set:
+   - URL: `https://api.github.com/repos/blatoncharles-crypto/my-train-statistics/dispatches`
+   - Method: **POST**
+   - Headers:
+     - `Authorization`: `Bearer <TOKEN>`
+     - `Accept`: `application/vnd.github+json`
+     - `X-GitHub-Api-Version`: `2022-11-28`
+   - Request Body: **JSON**, with:
+     - `event_type` (Text): `checkin`
+     - `client_payload` (Dictionary):
+       - `station` (Text): `BE.NMBS.008812005`
+       - `time` (Text): the *Formatted Date* variable from step 3
+
+   The body that gets sent:
+   ```json
+   {"event_type": "checkin", "client_payload": {"station": "BE.NMBS.008812005", "time": "2026-11-30T07:58:12+01:00"}}
+   ```
+
+### Shortcut 2: "Check-in Leuven"
+
+The same, with `station` = `BE.NMBS.008833001`:
+```json
+{"event_type": "checkin", "client_payload": {"station": "BE.NMBS.008833001", "time": "2026-11-30T08:24:40+01:00"}}
+```
+(Tip: build Shortcut 1, then long-press it → **Duplicate**, rename it and change only `station`.)
+
+### The two automations
+
+1. **Shortcuts** → **Automation** → **+** → **Arrive**.
+2. **Location**: search for *Brussel-Noord* (or *Bruxelles-Nord*), drop the pin on the station and make the radius **as small as it goes** (the station building/platforms). Leave *Any Time*.
+3. **Run Immediately** (not *Run After Confirmation*), and turn **Notify When Run** **off**.
+4. **Next** → choose the shortcut **Check-in Brussel-Noord** → **Done**.
+5. Repeat for **Arrive** at **Leuven** station → **Check-in Leuven**.
+
+iOS asks once for location permission for Shortcuts: allow **While Using the App** or **Always** with *Precise Location* on. Only the station ID and the time are sent, never coordinates.
+
+### Testing by hand
+
+```bash
+curl -i -X POST \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  https://api.github.com/repos/blatoncharles-crypto/my-train-statistics/dispatches \
+  -d '{"event_type":"checkin","client_payload":{"station":"BE.NMBS.008812005","time":"'"$(date +%Y-%m-%dT%H:%M:%S%z | sed 's/\(..\)$/:\1/')"'"}}'
+```
+
+GitHub answers `HTTP/2 204` (no content). In the **Actions** tab a *Check-in* run appears within a minute and adds a row to `data/checkins.csv`. A test check-in made on a travel day counts for that evening's run, so delete the row (or test on a weekend) if it wasn't a real arrival. An unknown station makes the run fail with *Unknown station … Nothing written.*
