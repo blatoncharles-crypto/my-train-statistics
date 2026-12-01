@@ -85,6 +85,7 @@ CORRECTION_WINDOW_DAYS = 14   # same window the dashboard allows corrections in
 API = "https://api.irail.be/v1/vehicle"
 CONNECTIONS_API = "https://api.irail.be/v1/connections"
 PICKER_WINDOW = (-60, 120)    # the picker offers trains from 1 h before to 2 h after the usual departure
+CONNECTIONS_AHEAD_DAYS = 2    # connections.json runs to today + 2 days (and at least the next 2 travel days)
 COMPENSATION_MIN = 30         # journey delay that counts for NMBS repeated-delay compensation
 MAX_CANDIDATES = 3
 CHECKIN_DEDUP_MIN = 10        # a second check-in at the same station within this many minutes is a duplicate
@@ -165,19 +166,26 @@ def connections_between(from_id, to_id, day, start, end):
 
 def update_connections(config, today):
     """Write data/connections.json: the direct trains around the usual departure, per travel day and
-    direction, from CORRECTION_WINDOW_DAYS ago up to the next travel day. The dashboard's picker reads
-    this file instead of calling iRail from the browser (iRail answers ~15% of requests with a 504).
-    Past days already in the file are kept (their timetable doesn't change); today and the next travel
-    day are fetched again. Days outside the window are dropped, so the file stays small."""
+    direction, from CORRECTION_WINDOW_DAYS ago up to and including today + CONNECTIONS_AHEAD_DAYS, and
+    at least the next CONNECTIONS_AHEAD_DAYS travel days (so on a Friday, Monday and Tuesday). The
+    dashboard offers today's and tomorrow's trips, so tomorrow must be there before tomorrow's evening
+    run. The picker reads this file instead of calling iRail from the browser (iRail answers ~15% of
+    requests with a 504). Past days already in the file are kept (their timetable doesn't change);
+    today and later are fetched again, and if that fails the data already there is kept. Days outside
+    the window are dropped, so the file stays small."""
     try:
         old = json.loads(CONNECTIONS_FILE.read_text()).get("days", {})
     except (OSError, ValueError):
         old = {}
-    travel = [today - timedelta(days=n) for n in range(CORRECTION_WINDOW_DAYS, -1, -1)]
-    nxt = today + timedelta(days=1)
-    while DAYS[nxt.weekday()] not in config["travel_days"]:
+    is_travel = lambda d: DAYS[d.weekday()] in config["travel_days"]
+    window = {today + timedelta(days=n) for n in range(-CORRECTION_WINDOW_DAYS, CONNECTIONS_AHEAD_DAYS + 1)}
+    ahead, nxt = 0, today
+    while ahead < CONNECTIONS_AHEAD_DAYS and nxt < today + timedelta(days=14):
         nxt += timedelta(days=1)
-    travel = [d for d in travel + [nxt] if DAYS[d.weekday()] in config["travel_days"]]
+        if is_travel(nxt):
+            window.add(nxt)
+            ahead += 1
+    travel = sorted(d for d in window if is_travel(d))
     home, work = config["stations"]["home"]["id"], config["stations"]["work"]["id"]
     legs = {"out": (home, work), "back": (work, home)}
     days, fetched = {}, 0
@@ -196,18 +204,18 @@ def update_connections(config, today):
             days[key] = entry
             fetched += 1
         except Exception as e:                     # never let the picker data break the evening run
-            print(f"connections for {key}: {e} - keeping what was there", file=sys.stderr)
-            if key in old:
+            kept = key in old
+            print(f"::warning::connections.json: fetching {key} failed ({e}) - "
+                  f"{'kept the data already there' if kept else 'no data for that day yet'}")
+            if kept:
                 days[key] = old[key]
     lines = ",\n".join(f'  "{k}": {json.dumps(v, separators=(",", ":"))}' for k, v in sorted(days.items()))
-    text = '{"window_minutes": %s, "days": {\n%s\n}}\n' % (json.dumps(list(PICKER_WINDOW)), lines)
-    try:
-        if CONNECTIONS_FILE.read_text() == text:
-            return
-    except OSError:
-        pass
+    updated = datetime.now(TZ).replace(microsecond=0).isoformat()
+    text = '{"updated": %s, "window_minutes": %s, "days": {\n%s\n}}\n' % (
+        json.dumps(updated), json.dumps(list(PICKER_WINDOW)), lines)
     CONNECTIONS_FILE.write_text(text)
-    print(f"data/connections.json updated ({len(days)} days, {fetched} fetched, {len(text)} bytes)")
+    print(f"data/connections.json updated ({len(days)} days {min(days, default='-')} .. {max(days, default='-')}, "
+          f"{fetched} fetched, {len(text)} bytes)")
 
 
 def minutes_between(later, earlier):
@@ -592,7 +600,10 @@ def main():
             elif day == run_day:
                 d.auto_update(direction)
 
-    update_connections(config, today)
+    try:
+        update_connections(config, today)
+    except Exception as e:                         # the picker data must never break the evening run
+        print(f"::warning::connections.json not updated: {e}")
 
     if json.dumps(rows, sort_keys=True) != before:
         write_trips(rows)

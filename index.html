@@ -20,6 +20,7 @@
     --text-primary: #0b0b0b;
     --text-secondary: #52514e;
     --text-muted: #77756f;
+    --text-warning: #b45309;
     --series-1: #2a78d6;
     --good: #0ca30c;
     --warning: #fab219;
@@ -35,6 +36,7 @@
       --text-primary: #f0efec;
       --text-secondary: #c3c2b7;
       --text-muted: #96958c;
+      --text-warning: #f0a14b;
       --series-1: #3987e5;
     }
   }
@@ -47,6 +49,7 @@
     --text-primary: #f0efec;
     --text-secondary: #c3c2b7;
     --text-muted: #96958c;
+    --text-warning: #f0a14b;
     --series-1: #3987e5;
   }
   * { box-sizing: border-box; }
@@ -163,6 +166,7 @@
 
   .msg { color: var(--text-secondary); }
   footer { margin-top: 16px; font-size: 12px; color: var(--text-muted); }
+  footer .stale { color: var(--text-warning); font-weight: 600; }
   @media (max-width: 420px) {
     .value { font-size: 28px; }
     .hide-sm { display: none; }
@@ -185,7 +189,7 @@
   </header>
   <div id="sheet-root"></div>
   <div id="app"><p class="msg">Loading…</p></div>
-  <footer id="foot"></footer>
+  <footer><div id="foot"></div><div id="foot-conn"></div></footer>
 </main>
 
 <script>
@@ -579,21 +583,48 @@ function openTrip(key, pickOther = false, pickCandidate = null) {
 // writes that file; the browser no longer calls iRail itself, because iRail answers about 1 in 7
 // requests with a 504 and the picker needed 6-8 of them in a row.
 let CONNECTIONS = null;
+const CONNECTIONS_URL = new URL("data/connections.json", location.href).href;
+function loadConnections() {
+  if (!CONNECTIONS) CONNECTIONS = fetch(CONNECTIONS_URL, { cache: "no-store" }).then(async res => {
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { reason: `HTTP ${res.status}` });
+    try { return await res.json(); } catch (e) { throw Object.assign(new Error("invalid JSON"), { reason: "invalid JSON" }); }
+  }, e => { throw Object.assign(new Error("network error"), { reason: "network error" }); });
+  return CONNECTIONS.catch(e => { CONNECTIONS = null; throw e; });               // try again next time
+}
+
+// Returns [{ train, when }]; when the date itself is missing, the trains of the most recent date on the
+// same weekday (the timetable rarely changes), with .basedOn set to that date.
 async function fetchConnections(r) {
-  const url = new URL("data/connections.json", location.href).href;
   const fail = (reason, extra) => {
-    console.warn("[Other train] couldn't load the train list", { url, date: r.date, direction: r.direction, reason, extra });
+    console.warn("[Other train] couldn't load the train list", { url: CONNECTIONS_URL, date: r.date, direction: r.direction, reason, extra });
     return Object.assign(new Error(reason), { reason });
   };
-  if (!CONNECTIONS) CONNECTIONS = fetch(url, { cache: "no-store" }).then(async res => {
-    if (!res.ok) throw fail(`HTTP ${res.status}`, res.statusText);
-    try { return await res.json(); } catch (e) { throw fail("invalid JSON", e.message); }
-  }, e => { throw fail("network error", e.message); });
   let data;
-  try { data = await CONNECTIONS; } catch (e) { CONNECTIONS = null; throw e; }   // try again next time
-  const trains = data.days && data.days[r.date] && data.days[r.date][r.direction];
-  if (!trains) throw fail(`no timetable for ${r.date} yet`);
-  return trains.map(([train, when]) => ({ train, when }));
+  try { data = await loadConnections(); } catch (e) { throw fail(e.reason || e.message); }
+  const days = data.days || {};
+  let date = r.date;
+  if (!(days[date] && days[date][r.direction] && days[date][r.direction].length)) {
+    date = Object.keys(days).filter(d => weekday(d) === weekday(r.date) && days[d][r.direction] && days[d][r.direction].length)
+                            .sort().pop();
+    if (!date) throw fail(`no timetable for ${r.date} or any other ${weekday(r.date)}`);
+    console.info("[Other train] no timetable for", r.date, "- using", date, "(same weekday)");
+  }
+  const list = days[date][r.direction].map(([train, when]) => ({ train, when }));
+  if (date !== r.date) list.basedOn = date;
+  return list;
+}
+
+// "Train list updated …" at the bottom of the page; orange when older than 2 days
+function showConnectionsAge() {
+  const el = document.getElementById("foot-conn");
+  loadConnections().then(data => {
+    const when = data.updated ? new Date(data.updated) : null;
+    const stale = !when || Date.now() - when.getTime() > 2 * 24 * 3600 * 1000;
+    const text = when
+      ? `Train list (Other train) updated ${fmtDate(when)} ${when.toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" })}`
+      : "Train list (Other train): last update unknown";
+    el.innerHTML = stale ? `<span class="stale">${esc(text)}${when ? " – more than 2 days ago" : ""}</span>` : esc(text);
+  }, () => { el.innerHTML = `<span class="stale">Train list (Other train) couldn't be loaded</span>`; });
 }
 
 function normaliseTrain(s) {
@@ -649,7 +680,8 @@ async function showOtherTrains(sheet, r) {
   try { list = await fetchConnections(r); } catch (e) { list = null; why = e.reason || e.message; }
   if (!list || !list.length) return typed(list ? "No direct trains found around that time. Type the train number:" :
                                                  "Couldn't load the train list. Type the train number:", why);
-  listBox.innerHTML = `<p class="text" style="margin-top:14px">Direct trains ${esc(name(r.from))} → ${esc(name(r.to))}:</p>
+  listBox.innerHTML = `<p class="text" style="margin-top:14px">Direct trains ${esc(name(r.from))} → ${esc(name(r.to))}:</p>${
+    list.basedOn ? `<p class="text muted" style="font-size:12px;margin-top:-6px">based on the timetable of ${esc(fmtDate(new Date(list.basedOn + "T00:00:00")))}</p>` : ""}
     <div class="trains">${list.map(c => `<button class="opt" data-train="${esc(c.train)}" data-when="${esc(c.when)}" aria-pressed="${c.train === current}">${esc(c.when)} · ${esc(c.train)}</button>`).join("")}</div>
     <button class="link" id="type-it">Not in the list? Type the train number</button>`;
 }
@@ -779,7 +811,7 @@ const loadCorrections = () => (canEdit() ? readCorrectionsFromGitHub().then(f =>
   .catch(() => "date,direction,status,train,reason,created_at\n");
 
 Promise.all([load("config/route.json", "json"), load("data/trips.csv", "text"), loadCorrections()])
-  .then(([cfg, trips, corrections]) => { applyConfig(cfg); TRIPS = parseCSV(trips); CORR = parseCSV(corrections); render(); })
+  .then(([cfg, trips, corrections]) => { applyConfig(cfg); TRIPS = parseCSV(trips); CORR = parseCSV(corrections); render(); showConnectionsAge(); })
   .catch(e => { document.getElementById("app").innerHTML = `<p class="msg">Could not load the data (${esc(e.message)}).</p>`; });
 </script>
 </body>
