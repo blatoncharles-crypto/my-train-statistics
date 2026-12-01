@@ -72,21 +72,20 @@ Fine-grained token, **only this repository**, permission **Contents: Read and wr
 
 ### Shortcut 1: "Check-in Brussel-Noord"
 
-1. **Shortcuts** app → **+** → name it **Check-in Brussel-Noord**.
-2. Add **Current Date**.
-3. Add **Format Date**: *Date Format* **ISO 8601**, *Include ISO 8601 Time* **on**. (Gives e.g. `2026-11-30T07:58:12+01:00`.)
-4. Add **Get Contents of URL** and set:
+1. **Shortcuts** app (Dutch: *Opdrachten*) → **+** → name it **Check-in Brussel-Noord**.
+2. Add **Format Date** (*Formatteer datum*). It formats the current date by default (*Current Date* / *Huidige datum*), so no separate date action is needed. Set *Date Format* **ISO 8601** and *Include ISO 8601 Time* **on**. (Gives e.g. `2026-11-30T07:58:12+01:00`.)
+3. Add **Get Contents of URL** (*Haal inhoud van URL op*) and set:
    - URL: `https://api.github.com/repos/blatoncharles-crypto/my-train-statistics/dispatches`
-   - Method: **POST**
-   - Headers:
-     - `Authorization`: `Bearer <TOKEN>`
-     - `Accept`: `application/vnd.github+json`
-     - `X-GitHub-Api-Version`: `2022-11-28`
-   - Request Body: **JSON**, with:
-     - `event_type` (Text): `checkin`
-     - `client_payload` (Dictionary):
+   - Method (*Methode*): **POST**
+   - Headers (*Kopteksten*): **only one**:
+     - `Authorization`: `Bearer <TOKEN>` (the word `Bearer`, one space, then the token, with nothing after it)
+   - Request Body (*Vraag om hoofdtekst*): **JSON**, with:
+     - `event_type` (Text): `checkin`, **all lowercase** (the keyboard likes to capitalize it, and `Checkin` is silently ignored)
+     - `client_payload` (Dictionary / *Woordenboek*):
        - `station` (Text): `BE.NMBS.008812005`
-       - `time` (Text): the *Formatted Date* variable from step 3
+       - `time` (Text): the *Formatted Date* (*Geformatteerde datum*) variable from step 2
+
+   Don't add `Accept` or `X-GitHub-Api-Version` headers: GitHub doesn't need them, and an invisible typo in a header makes the iPhone abort the request with *"The network connection was lost"* (*"De netwerkverbinding is verbroken"*).
 
    The body that gets sent:
    ```json
@@ -99,7 +98,7 @@ The same, with `station` = `BE.NMBS.008833001`:
 ```json
 {"event_type": "checkin", "client_payload": {"station": "BE.NMBS.008833001", "time": "2026-11-30T08:24:40+01:00"}}
 ```
-(Tip: build Shortcut 1, then long-press it → **Duplicate**, rename it and change only `station`.)
+(Tip: build Shortcut 1, then long-press it → **Duplicate** (*Dupliceer*), rename it and change only `station`.)
 
 ### The two automations
 
@@ -116,8 +115,6 @@ iOS asks once for location permission for Shortcuts: allow **While Using the App
 ```bash
 curl -i -X POST \
   -H "Authorization: Bearer <TOKEN>" \
-  -H "Accept: application/vnd.github+json" \
-  -H "X-GitHub-Api-Version: 2022-11-28" \
   https://api.github.com/repos/blatoncharles-crypto/my-train-statistics/dispatches \
   -d '{"event_type":"checkin","client_payload":{"station":"BE.NMBS.008812005","time":"'"$(date +%Y-%m-%dT%H:%M:%S%z | sed 's/\(..\)$/:\1/')"'"}}'
 ```
