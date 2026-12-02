@@ -115,6 +115,7 @@
 
   .muted { color: var(--text-muted); }
   .pending { display: block; color: var(--text-muted); font-size: 12px; font-style: italic; }
+  .checkins { display: block; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
   .pending.ask-line { color: var(--text-primary); font-style: normal; font-weight: 600; margin-top: 2px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-primary); cursor: pointer;
@@ -410,7 +411,7 @@ function tripRow(r) {
   return `<tr${editable ? ` class="editable" data-key="${esc(r.date)}|${esc(r.direction)}"` : ""}>
     <td>${fmtDate(r.day)}</td>
     <td>${esc(time)}${r.located ? ` <span title="Train found from your check-ins">📍</span>` : ""} <span class="hide-sm">${r.scheduled_time ? esc(r.train) : ""}</span>
-      <span class="route">${esc(name(r.from))} → ${esc(name(r.to))}</span>${pendingNote(r)}</td>
+      <span class="route">${esc(name(r.from))} → ${esc(name(r.to))}</span>${pendingNote(r)}${checkinNote(r)}</td>
     <td class="r">${delayCell(r)}</td>
   </tr>`;
 }
@@ -686,12 +687,66 @@ async function showOtherTrains(sheet, r) {
     <button class="link" id="type-it">Not in the list? Type the train number</button>`;
 }
 
+/* ---------- check-ins (only for me: read through the API, the file is not on the public site) ---------- */
+let CHECKINS = [];                      // [{ date, min, station }] in Belgian time
+async function loadCheckins() {
+  if (!canEdit()) { CHECKINS = []; return; }
+  try {
+    const file = await gh("GET", null, TOKEN, "data/checkins.csv");
+    const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    CHECKINS = parseCSV(b64decode(file.content)).map(c => {
+      const t = new Date(c.timestamp);
+      if (isNaN(t)) return null;
+      const p = Object.fromEntries(fmt.formatToParts(t).map(x => [x.type, x.value]));
+      return { date: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute), station: c.station };
+    }).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.min - b.min);
+    render();
+  } catch (e) {
+    console.warn("[check-ins] couldn't load data/checkins.csv", e.message);
+  }
+}
+
+// Which check-ins belong to this trip? Each one goes to the nearest of: departing from that station
+// (usual departure) or arriving there (scheduled arrival, or departure + 20 min if not known yet).
+function tripCheckins(r) {
+  const day = CHECKINS.filter(c => c.date === r.date);
+  if (!day.length) return null;
+  const { home, work } = CFG.stations;
+  const legs = { out: [home.id, work.id], back: [work.id, home.id] };
+  const dep = d => toMin(CFG.trains[d].departure);
+  const arr = d => {
+    const row = TRIPS.find(t => t.date === r.date && t.direction === d && t.scheduled_arrival);
+    return row ? toMin(row.planned_arrival || row.scheduled_arrival) : dep(d) + 20;
+  };
+  const mine = { in: [], out: [] };
+  for (const c of day) {
+    const dIn = Object.keys(legs).find(d => legs[d][0] === c.station);
+    const dOut = Object.keys(legs).find(d => legs[d][1] === c.station);
+    if (!dIn && !dOut) continue;
+    const asIn = dIn ? Math.abs(c.min - dep(dIn)) : Infinity, asOut = dOut ? Math.abs(c.min - arr(dOut)) : Infinity;
+    if (asIn <= asOut && dIn === r.direction) mine.in.push(c.min);
+    if (asOut < asIn && dOut === r.direction) mine.out.push(c.min);
+  }
+  const cin = mine.in[0], cout = mine.out.find(m => cin === undefined || m > cin);
+  return cin === undefined && cout === undefined ? null : { cin, cout };
+}
+
+function checkinNote(r) {
+  if (!canEdit()) return "";
+  const c = tripCheckins(r);
+  if (!c) return "";
+  const hm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const parts = [c.cin !== undefined ? `in ${hm(c.cin)}` : "no check-in",
+                 c.cout !== undefined ? `out ${hm(c.cout)}` : (r.date === isoToday() ? "no check-out yet" : "no check-out")];
+  return `<span class="checkins" title="Your location check-ins (only visible to you)">📍 ${parts.join(" · ")}</span>`;
+}
+
 /* ---------- GitHub storage ---------- */
 const b64encode = s => { const bytes = new TextEncoder().encode(s); let bin = ""; bytes.forEach(b => bin += String.fromCharCode(b)); return btoa(bin); };
 const b64decode = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
 
-async function gh(method, body, token = TOKEN) {
-  const url = `https://api.github.com/repos/${REPO.owner}/${REPO.repo}/contents/${CORRECTIONS_PATH}` + (method === "GET" ? `?ref=${BRANCH}` : "");
+async function gh(method, body, token = TOKEN, path = CORRECTIONS_PATH) {
+  const url = `https://api.github.com/repos/${REPO.owner}/${REPO.repo}/contents/${path}` + (method === "GET" ? `?ref=${BRANCH}` : "");
   const res = await fetch(url, {
     method, cache: "no-store",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -786,6 +841,7 @@ function openSettings() {
       TOKEN = value;
       CORR = parseCSV(b64decode(file.content));
       render();
+      loadCheckins();
       openSettings();
       note(sheetRoot.querySelector(".sheet"), "Token saved. Tap a trip to correct it.", "ok");
     } catch (e) {
@@ -811,8 +867,11 @@ const loadCorrections = () => (canEdit() ? readCorrectionsFromGitHub().then(f =>
   .catch(() => "date,direction,status,train,reason,created_at\n");
 
 Promise.all([load("config/route.json", "json"), load("data/trips.csv", "text"), loadCorrections()])
-  .then(([cfg, trips, corrections]) => { applyConfig(cfg); TRIPS = parseCSV(trips); CORR = parseCSV(corrections); render(); showConnectionsAge(); })
+  .then(([cfg, trips, corrections]) => { applyConfig(cfg); TRIPS = parseCSV(trips); CORR = parseCSV(corrections); render(); showConnectionsAge(); loadCheckins(); })
   .catch(e => { document.getElementById("app").innerHTML = `<p class="msg">Could not load the data (${esc(e.message)}).</p>`; });
+
+// the home-screen app stays in memory: fetch new check-ins whenever it comes back to the front
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && CFG) loadCheckins(); });
 </script>
 </body>
 </html>
