@@ -22,4 +22,6 @@ date,direction,train,from_station,to_station,scheduled_departure,scheduled_arriv
 2026-12-01,out,IC 506,BE.NMBS.008812005,BE.NMBS.008833001,08:08,08:23,08:23,08:24,1,1,planned,,auto,false,,
 2026-12-01,back,IC 3638,BE.NMBS.008833001,BE.NMBS.008812005,17:21,17:38,17:38,17:41,3,3,planned,,auto,false,,
 2026-12-02,out,IC 506,BE.NMBS.008812005,BE.NMBS.008833001,08:08,08:23,08:23,08:29,6,6,planned,,location,false,located,
-2026-12-02,back,IC 3640,BE.NMBS.008833001,BE.NMBS.008812005,19:21,19:38,19:38,19:39,1,1,other,choice,location,false,located,
+2026-12-02,back,IC 2841,BE.NMBS.008833001,BE.NMBS.008812005,19:07,19:35,19:35,,,,other,choice,manual,false,,
+2026-12-03,out,IC 507,BE.NMBS.008812005,BE.NMBS.008833001,09:08,09:23,09:23,09:26,3,3,other,choice,location,false,located,
+2026-12-03,back,IC 539,BE.NMBS.008833001,BE.NMBS.008812005,17:36,17:51,17:51,17:50,-1,-1,other,choice,location,false,uncertain,IC 539/17:36/choice/-1|IC 3638/17:21/planned/8
