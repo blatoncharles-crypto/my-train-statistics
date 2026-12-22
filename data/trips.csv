@@ -45,3 +45,5 @@ date,direction,train,from_station,to_station,scheduled_departure,scheduled_arriv
 2026-12-17,back,IC 439,BE.NMBS.008833001,BE.NMBS.008812005,18:06,18:21,18:21,18:22,1,1,other,choice,location,false,located,
 2026-12-22,out,IC 506,BE.NMBS.008812005,BE.NMBS.008833001,08:08,08:23,08:23,,,,skipped,,location,false,,
 2026-12-22,back,IC 3638,BE.NMBS.008833001,BE.NMBS.008812005,17:21,17:38,17:38,,,,skipped,,location,false,,
+2026-12-23,out,IC 506,BE.NMBS.008812005,BE.NMBS.008833001,08:08,08:23,08:23,,,,skipped,,location,false,,
+2026-12-23,back,IC 3638,BE.NMBS.008833001,BE.NMBS.008812005,17:21,17:38,17:38,,,,skipped,,location,false,,
